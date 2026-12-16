@@ -1,7 +1,8 @@
-# Data
+# Traffic Router (Kotlin / Android Studio)
 
-Android projects and related source code.
+Per-app VPN that tunnels only Opera Mini and MetaTrader 5.
 
-## Traffic Router
+1. Android Studio -> Open -> select this folder. Let Gradle sync (use Gradle 8.7 / JDK 17 if asked).
+2. Run on a real device (API 26+). Tap Start, accept the VPN prompt.
 
-See [`TrafficRouter/`](TrafficRouter/) for the Android per-app traffic routing project.
+Package names: Opera Mini `com.opera.mini.native` (+ `.beta`), MT5 `net.metaquotes.metatrader5`.
