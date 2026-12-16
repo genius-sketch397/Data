@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import android.widget.Button
+import android.widget.EditText
+import androidx.core.widget.doAfterTextChanged
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,6 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.example.trafficrouter.TrafficMonitor.Group
 import com.example.trafficrouter.TrafficMonitor.GroupStat
 import com.example.trafficrouter.vpn.TrafficVpnService
@@ -28,6 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMt5: TextView
     private lateinit var tvUsage: TextView
     private lateinit var tvError: TextView
+    private lateinit var tvBlocked: TextView
+    private lateinit var tvToday: TextView
 
     private val vpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -48,6 +53,22 @@ class MainActivity : AppCompatActivity() {
         tvMt5 = findViewById(R.id.tvMt5)
         tvUsage = findViewById(R.id.tvUsage)
         tvError = findViewById(R.id.tvError)
+        tvBlocked = findViewById(R.id.tvBlocked)
+        tvToday = findViewById(R.id.tvToday)
+
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val swLock = findViewById<MaterialSwitch>(R.id.swLock)
+        swLock.isChecked = prefs.getBoolean("lock", false)
+        val etCap = findViewById<EditText>(R.id.etCap)
+        etCap.setText(prefs.getInt("cap_mb", 0).toString())
+        etCap.doAfterTextChanged {
+            prefs.edit().putInt("cap_mb", it.toString().toIntOrNull() ?: 0).apply()
+            TrafficMonitor.loadSettings(this); TrafficMonitor.publish()
+        }
+        swLock.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean("lock", on).apply()
+            Toast.makeText(this, "Applies the next time you press Start", Toast.LENGTH_SHORT).show()
+        }
 
         TrafficMonitor.load(this)
 
@@ -88,6 +109,12 @@ class MainActivity : AppCompatActivity() {
             "Up %02d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60)
         } else ""
         tvError.text = s.error ?: ""
+        tvToday.text = when {
+            s.capBytes <= 0 -> "Today: ${bytes(s.dayBytes)} (no daily limit)"
+            s.dayBytes >= s.capBytes -> "Today: ${bytes(s.dayBytes)} / ${bytes(s.capBytes)} – LIMIT REACHED, all traffic blocked until tomorrow"
+            else -> "Today: ${bytes(s.dayBytes)} / ${bytes(s.capBytes)} (${bytes(s.capBytes - s.dayBytes)} left)"
+        }
+        tvBlocked.text = if (s.running) "Blocked connection attempts: ${s.blocked}" else ""
 
         val pm = packageManager
         val operaInstalled = Targets.OPERA_MINI.any { Targets.isInstalled(pm, it) }
