@@ -47,6 +47,8 @@ class TrafficVpnService : VpnService(), TunIo {
     private var tun: ParcelFileDescriptor? = null
     private var tunOut: FileOutputStream? = null
     @Volatile private var running = false
+    @Volatile private var capHit = false
+    @Volatile private var lock = false   // "lock data to MT5" mode
     private var reader: Thread? = null
     private val pool = Executors.newCachedThreadPool()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -80,9 +82,16 @@ class TrafficVpnService : VpnService(), TunIo {
         showForeground()
 
         // IMPORTANT: with an empty allow-list Android would route EVERY app, so refuse.
-        val targets = Targets.installed(packageManager)
+        TrafficMonitor.loadSettings(applicationContext)
+        lock = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("lock", false)
+        val targets = if (lock) listOf(Targets.MT5).filter { Targets.isInstalled(packageManager, it) }
+                      else Targets.installed(packageManager)
         if (targets.isEmpty()) {
-            TrafficMonitor.setRunning(false, "Neither Opera Mini nor MetaTrader 5 is installed.")
+            TrafficMonitor.setRunning(false, if (lock) "MetaTrader 5 is not installed." else "Neither Opera Mini nor MetaTrader 5 is installed.")
+            stopSelf(); return
+        }
+        if (lock && Build.VERSION.SDK_INT < 29) {
+            TrafficMonitor.setRunning(false, "Lock mode needs Android 10 or newer (to tell which app owns each connection).")
             stopSelf(); return
         }
 
@@ -93,7 +102,14 @@ class TrafficVpnService : VpnService(), TunIo {
             .addDnsServer("8.8.8.8")
             .setMtu(1500)
             .setBlocking(true)
-        targets.forEach { builder.addAllowedApplication(it) }
+        if (lock) {
+            // Capture ALL apps (except this one); non-MT5 traffic is dropped in handleTcp/handleUdp.
+            // IPv6 is captured too, otherwise apps could slip around the lock over IPv6.
+            builder.addAddress("fd00::2", 128).addRoute("::", 0)
+            builder.addDisallowedApplication(packageName)
+        } else {
+            targets.forEach { builder.addAllowedApplication(it) }
+        }
 
         val pfd = try { builder.establish() } catch (e: Exception) { null }
         if (pfd == null) {
@@ -113,6 +129,14 @@ class TrafficVpnService : VpnService(), TunIo {
                 delay(1000)
                 tick++
                 TrafficMonitor.publish()
+                // Daily limit: keep the tunnel UP but drop everything (stopping it would let apps go direct).
+                if (TrafficMonitor.overCap()) {
+                    if (!capHit) {
+                        capHit = true
+                        tcp.values.toList().forEach { it.close() }
+                        udp.values.toList().forEach { it.close() }
+                    }
+                } else capHit = false
                 if (tick % 15 == 0) TrafficMonitor.commit(applicationContext)
                 if (tick % 30 == 0) reapIdle()
             }
@@ -147,7 +171,7 @@ class TrafficVpnService : VpnService(), TunIo {
     }
 
     private fun handlePacket(b: ByteArray, n: Int) {
-        if ((b[0].toInt() shr 4) != 4) return                 // IPv4 only
+        if ((b[0].toInt() shr 4) != 4) return                 // IPv4 only (IPv6 is dropped)
         val ihl = (b[0].toInt() and 0x0f) * 4
         val total = minOf(PacketUtil.u16(b, 2), n)
         val proto = b[9].toInt() and 0xff
@@ -171,7 +195,13 @@ class TrafficVpnService : VpnService(), TunIo {
 
         if (flags and PacketUtil.SYN != 0 && flags and PacketUtil.ACK == 0) {
             if (session != null) return                        // SYN retransmit
-            val group = Targets.groupFor(packageFor(ownerUid(6, src, sp, dst, dp)))
+            val pkg = packageFor(ownerUid(6, src, sp, dst, dp))
+            if (isBlocked(pkg, dp)) {
+                TrafficMonitor.blockedOne()
+                write(PacketUtil.tcpPacket(dst, src, dp, sp, 0, seq + 1, PacketUtil.RST or PacketUtil.ACK, null, 0, 0))
+                return
+            }
+            val group = Targets.groupFor(pkg)
             val s = TcpSession(src, sp, dst, dp, group, this) { tcp.remove(key) }
             tcp[key] = s
             s.onSyn(seq)
@@ -196,7 +226,9 @@ class TrafficVpnService : VpnService(), TunIo {
         val session = if (existing != null && !existing.closed) {
             existing
         } else {
-            val group = Targets.groupFor(packageFor(ownerUid(17, src, sp, dst, dp)))
+            val pkg = packageFor(ownerUid(17, src, sp, dst, dp))
+            if (isBlocked(pkg, dp)) { TrafficMonitor.blockedOne(); return }
+            val group = Targets.groupFor(pkg)
             val created = try {
                 UdpSession(src, sp, dst, dp, group, this) { udp.remove(key) }
             } catch (e: Exception) { return }
@@ -205,6 +237,11 @@ class TrafficVpnService : VpnService(), TunIo {
         }
         session.send(b, pOff, pLen)
     }
+
+    /** In lock mode only MT5 may connect. DNS (port 53) is allowed for everyone: it is tiny and
+     *  Android often performs lookups on an app's behalf under a different uid. */
+    private fun isBlocked(pkg: String?, destPort: Int) =
+        TrafficMonitor.overCap() || (lock && destPort != 53 && pkg != Targets.MT5)
 
     // ---------- attribution: which app owns this flow? ----------
     private fun ownerUid(proto: Int, src: ByteArray, sp: Int, dst: ByteArray, dp: Int): Int {
