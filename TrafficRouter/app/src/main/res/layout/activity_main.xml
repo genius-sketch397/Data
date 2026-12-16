@@ -30,6 +30,33 @@
             android:layout_height="wrap_content"
             android:textSize="14sp" />
 
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/swLock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Lock mobile data to MT5 only (blocks all other apps)" />
+
+        <TextView
+            android:id="@+id/tvBlocked"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
+
+        <EditText
+            android:id="@+id/etCap"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="Daily limit in MB (0 = no limit)"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLength="5" />
+
+        <TextView
+            android:id="@+id/tvToday"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
