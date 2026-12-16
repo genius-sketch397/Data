@@ -192,15 +192,18 @@ class TrafficVpnService : VpnService(), TunIo {
         val pLen = minOf(PacketUtil.u16(b, ihl + 4) - 8, total - pOff)
         if (pLen < 0) return
         val key = "${PacketUtil.ipStr(src)}:$sp>${PacketUtil.ipStr(dst)}:$dp"
-        var s = udp[key]
-        if (s == null || s.closed) {
+        val existing = udp[key]
+        val session = if (existing != null && !existing.closed) {
+            existing
+        } else {
             val group = Targets.groupFor(packageFor(ownerUid(17, src, sp, dst, dp)))
-            s = try {
+            val created = try {
                 UdpSession(src, sp, dst, dp, group, this) { udp.remove(key) }
             } catch (e: Exception) { return }
-            udp[key] = s
+            udp[key] = created
+            created
         }
-        s.send(b, pOff, pLen)
+        session.send(b, pOff, pLen)
     }
 
     // ---------- attribution: which app owns this flow? ----------
